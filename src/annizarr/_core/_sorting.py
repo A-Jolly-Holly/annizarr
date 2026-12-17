@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anndata as ad
@@ -17,7 +16,7 @@ from annizarr._core._runtime import configure_runtime, run_parallel, stage
 from annizarr._core._validation import require_matrix
 from annizarr._core._zarr import get_group
 from annizarr._sources._readers import ConcatReader, CSRFileReader, RemapColumnsReader, as_reader
-from annizarr._storage import open_output_store, store_name, store_path
+from annizarr._storage import open_output_store, scratch_dir, store_name
 from annizarr._writers._buckets import Buckets
 from annizarr._writers._encoding import (
     set_anndata_root_attrs,
@@ -103,11 +102,6 @@ def _write_sorted_lazy(
     # unlike maybe_sort_adata's adata[perm].copy() (~2x X in RAM).
     from annizarr._writers._adata import named_layers
 
-    if cfg.io.layout != "csr":
-        raise ConversionError(
-            f"lazy --sort-by supports layout='csr' only (got '{cfg.io.layout}'). "
-            "Pass --eager to sort dense/CSC in memory."
-        )
     x = adata.X
     if sp.issparse(x) or getattr(x, "format", None) != "csr":
         got = "in-memory " + type(x).__name__ if sp.issparse(x) else (getattr(x, "format", None) or type(x).__name__)
@@ -254,6 +248,15 @@ def bucket_rows(reader: Reader, groups: _Groups, cfg: AppConfig, *, tmp_dir: str
     return sorted_reader, buckets
 
 
+def sort_scratch_dir(output_path: StoreLike, cfg: AppConfig) -> str:
+    tmp_dir = scratch_dir(output_path)
+    if tmp_dir is None:
+        raise ConversionError("sorting streams through local temp files; a remote output is not supported yet.")
+    if cfg.io.layout != "csr":
+        raise ConversionError(f"streamed sorting supports layout='csr' only (got '{cfg.io.layout}').")
+    return tmp_dir
+
+
 def stream_sorted_store(
     x: Any,
     obs: pd.DataFrame,
@@ -274,6 +277,7 @@ def stream_sorted_store(
 ) -> str | None:
     # matrices: "layers/<k>", "raw/X", "obsp/<k>" -> (source, the config to write it with); every one is
     # reordered with X, an obsp graph on both axes. raw: (raw.var, raw.varm), copied as they are.
+    tmp_dir = sort_scratch_dir(output_path, cfg)
     configure_runtime(cfg.chunks.cpus)
     matrices = dict(matrices or {})
     n_obs, n_vars = x.shape
@@ -281,9 +285,7 @@ def stream_sorted_store(
     groups = _groups(perm, ranges, n_obs)
     new_index = np.empty(n_obs, dtype=np.int64)
     new_index[perm] = np.arange(n_obs, dtype=np.int64)  # an obsp column's position after the sort
-    tmp_dir = str(Path(store_path(output_path)).parent)
 
-    ad.settings.zarr_write_format = 3
     logger.info(
         f"Sorting (streamed) → {output_path} (n_obs={n_obs}, n_vars={n_vars}, csr, "
         f"{len(groups.rows)} groups, {len(matrices)} more matrices, backend={cfg.io.backend})"

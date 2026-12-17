@@ -12,6 +12,7 @@ from annizarr._storage import (
     op_metadata,
     open_input_group,
     open_output_store,
+    route_branch,
     store_name,
     store_path,
 )
@@ -47,8 +48,10 @@ def rechunk(
     cfg
         Resolved configuration; ``None`` uses the :class:`~annizarr.config.AppConfig` defaults.
     branch
-        Icechunk branch to write ``output`` to; created off the current tip if it
-        doesn't exist yet. Ignored for plain zarr.
+        Icechunk branch. When ``output`` is Icechunk it is the branch written, created off the
+        current tip if missing, and a ``store`` path is read on ``main``. When only ``store`` is
+        Icechunk it is the branch read. A :class:`~annizarr.ic.Repo` passed as ``store`` is read
+        on its own branch. Ignored when neither side is Icechunk.
     message
         Icechunk commit message; ``None`` names the op and ``matrix``.
 
@@ -61,7 +64,6 @@ def rechunk(
     ConversionError
         ``matrix`` is not a matrix element present on ``store``.
     """
-    import anndata as ad
     from anndata.io import read_elem
 
     from annizarr._writers._encoding import write_elem, write_frame, write_settings
@@ -71,20 +73,20 @@ def rechunk(
     cfg = resolve_backend_cfg(cfg)
     check_output_target(output, cfg)
     configure_runtime(cfg.chunks.cpus)
-    src = open_input_group(store)
+    route = route_branch(store, output=output, cfg=cfg, branch=branch)
+    src = open_input_group(store, branch=route.read)
 
     keys = matrix_keys(src)
     if matrix not in keys:
         raise ConversionError(f"matrix '{matrix}' is not a matrix element ({keys}).")
 
-    ad.settings.zarr_write_format = 3
     commit_message = message or f"annizarr rechunk {matrix} → {store_name(output)}"
     out = open_output_store(
         output,
         cfg,
         commit_message=commit_message,
         commit_metadata=op_metadata("rechunk", source=store_name(store)),
-        branch=branch,
+        branch=route.write,
         expected_shape=matrix_shape(src["X"]),
     )
     try:

@@ -211,9 +211,9 @@ def test_string_columns_are_written_as_nullable_string_arrays(tmp_path: Path) ->
         convert_adata(adata, output=out, cfg=_cfg("csr", cpus=2))
         assert ad.settings.allow_write_nullable_strings is False  # ours for the write only, then restored
     obs_group = zarr.open_group(str(out), mode="r")["obs"]
-    for key in ("_index", "barcode"):
-        assert obs_group[key].attrs["encoding-type"] == "nullable-string-array"
-        assert obs_group[key].attrs["na-value"] == "NaN"  # anndata 0.12 omits it; pandas 3's str on read
+    assert obs_group["_index"].attrs["encoding-type"] == "string-array"
+    assert obs_group["barcode"].attrs["encoding-type"] == "nullable-string-array"
+    assert obs_group["barcode"].attrs["na-value"] == "NaN"
     assert obs_group["batch"].attrs["encoding-type"] == "categorical"
     assert obs_group["sparse_label"].attrs["encoding-type"] == "categorical"  # a missing value breaks uniqueness
     back = ad.read_zarr(str(out)).obs
@@ -225,16 +225,16 @@ def test_string_columns_are_written_as_nullable_string_arrays(tmp_path: Path) ->
 
 
 def test_rechunk_restores_na_value_on_stores_written_without_it(tmp_path: Path) -> None:
-    # a store written by anndata 0.12 (or annizarr under it) carries nullable strings with no na-value
     adata = _adata(random_dense(16, 6, seed=12), sparse=True, seed=12)
+    adata.obs["barcode"] = [f"bc{i}" for i in range(16)]
     src = tmp_path / "old.zarr"
     convert_adata(adata, output=src, cfg=_cfg("csr", cpus=2))
-    index = zarr.open_group(str(src), mode="r+")["obs/_index"]
-    del index.attrs["na-value"]
-    assert "na-value" not in zarr.open_group(str(src), mode="r")["obs/_index"].attrs
+    barcode = zarr.open_group(str(src), mode="r+")["obs/barcode"]
+    del barcode.attrs["na-value"]
+    assert "na-value" not in zarr.open_group(str(src), mode="r")["obs/barcode"].attrs
 
     out = tmp_path / "new.zarr"
     rechunk(src, output=out, cfg=_cfg("csr", cpus=2))
-    assert zarr.open_group(str(out), mode="r")["obs/_index"].attrs["na-value"] == "NaN"
+    assert zarr.open_group(str(out), mode="r")["obs/barcode"].attrs["na-value"] == "NaN"
     assert ad.read_zarr(str(out)).obs.index.tolist() == adata.obs.index.tolist()
     assert_anndata_readable(out)

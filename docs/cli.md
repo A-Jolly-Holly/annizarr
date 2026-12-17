@@ -49,8 +49,9 @@ options:
                         consolidate zarr metadata after writing
   --overwrite           replace an existing output
   --ic                  write through an Icechunk repository
-  --branch B            Icechunk branch to read/write, created off main if missing (default:
-                        main); ignored for plain zarr
+  --branch B            Icechunk branch (default: main): the branch written when the output is
+                        Icechunk, created off main if missing; otherwise the branch read from an
+                        Icechunk input. Ignored for plain zarr
   -m, --message MSG     Icechunk commit message (default: an auto-generated one naming the op);
                         ignored for plain zarr
 ```
@@ -88,8 +89,9 @@ options:
   --consolidate-metadata
                         consolidate zarr metadata after writing
   --ic                  write through an Icechunk repository
-  --branch B            Icechunk branch to read/write, created off main if missing (default:
-                        main); ignored for plain zarr
+  --branch B            Icechunk branch (default: main): the branch written when the output is
+                        Icechunk, created off main if missing; otherwise the branch read from an
+                        Icechunk input. Ignored for plain zarr
   -m, --message MSG     Icechunk commit message (default: an auto-generated one naming the op);
                         ignored for plain zarr
 ```
@@ -120,8 +122,9 @@ options:
   --consolidate-metadata
                         consolidate zarr metadata after writing
   --ic                  write through an Icechunk repository
-  --branch B            Icechunk branch to read/write, created off main if missing (default:
-                        main); ignored for plain zarr
+  --branch B            Icechunk branch (default: main): the branch written when the output is
+                        Icechunk, created off main if missing; otherwise the branch read from an
+                        Icechunk input. Ignored for plain zarr
   -m, --message MSG     Icechunk commit message (default: an auto-generated one naming the op);
                         ignored for plain zarr
 ```
@@ -148,8 +151,9 @@ options:
                      leave them out with a warning
   --cpus CPUS        parallel band workers, up to about 630MB each (default: every core this
                      process may use, capped by a container CPU limit)
-  --branch B         Icechunk branch to read/write, created off main if missing (default: main);
-                     ignored for plain zarr
+  --branch B         Icechunk branch (default: main): the branch written when the output is
+                     Icechunk, created off main if missing; otherwise the branch read from an
+                     Icechunk input. Ignored for plain zarr
   -m, --message MSG  Icechunk commit message (default: an auto-generated one naming the op);
                      ignored for plain zarr
 ```
@@ -187,8 +191,9 @@ options:
   --cpus CPUS           parallel band workers, up to about 630MB each (default: every core this
                         process may use, capped by a container CPU limit)
   --overwrite           replace an existing output
-  --branch B            Icechunk branch to read/write, created off main if missing (default:
-                        main); ignored for plain zarr
+  --branch B            Icechunk branch (default: main): the branch written when the output is
+                        Icechunk, created off main if missing; otherwise the branch read from an
+                        Icechunk input. Ignored for plain zarr
   -m, --message MSG     Icechunk commit message (default: an auto-generated one naming the op);
                         ignored for plain zarr
 ```

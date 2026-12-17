@@ -63,6 +63,11 @@ def store_name(store: StoreLike) -> str:
     return path.rstrip("/").rsplit("/", 1)[-1] or path
 
 
+def scratch_dir(store: StoreLike) -> str | None:
+    path = store_path(store)
+    return None if is_remote(path) else str(Path(path).parent)
+
+
 def prepare_output_path(output_path: PathLike, overwrite: bool) -> None:
     # removes an existing LOCAL output path when overwrite is enabled, else raises
     path = Path(output_path)

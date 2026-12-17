@@ -4,9 +4,16 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from annizarr._core._config import AppConfig, resolve_backend_cfg
-from annizarr._core._sorting import stream_sorted_store
+from annizarr._core._sorting import sort_scratch_dir, stream_sorted_store
 from annizarr._core._zarr import get_group, matrix_keys
-from annizarr._storage import check_output_target, is_remote, op_metadata, open_input_group, store_name, store_path
+from annizarr._storage import (
+    check_output_target,
+    op_metadata,
+    open_input_group,
+    route_branch,
+    store_name,
+    store_path,
+)
 from annizarr._writers._matrix import MatrixLayout
 from annizarr.errors import ConversionError
 from annizarr.ops._result import OpResult
@@ -41,8 +48,10 @@ def sort(
     cfg
         Resolved configuration; ``None`` uses the :class:`~annizarr.config.AppConfig` defaults.
     branch
-        Icechunk branch to write ``output`` to; created off the current tip if it
-        doesn't exist yet. Ignored for plain zarr.
+        Icechunk branch. When ``output`` is Icechunk it is the branch written, created off the
+        current tip if missing, and a ``store`` path is read on ``main``. When only ``store`` is
+        Icechunk it is the branch read. A :class:`~annizarr.ic.Repo` passed as ``store`` is read
+        on its own branch. Ignored when neither side is Icechunk.
     message
         Icechunk commit message; ``None`` names the op and the sort keys.
 
@@ -67,15 +76,13 @@ def sort(
         cfg = AppConfig()
     cfg = resolve_backend_cfg(cfg)
     by = tuple(by)
-    if is_remote(store_path(output)):
-        raise ConversionError("sort streams through local temp stores; a remote output is not supported yet.")
     if not by:
         raise ConversionError("sort requires by=[OBS_COLUMN, ...].")
-    if cfg.io.layout != "csr":
-        raise ConversionError(f"sort supports layout='csr' only (got '{cfg.io.layout}').")
+    sort_scratch_dir(output, cfg)
     check_output_target(output, cfg)
 
-    src = open_input_group(store)
+    route = route_branch(store, output=output, cfg=cfg, branch=branch)
+    src = open_input_group(store, branch=route.read)
     if "X" not in src:
         raise ConversionError(f"no X in {store_path(store)} — not an AnnData zarr store?")
     if src["X"].attrs.get("encoding-type") != "csr_matrix":
@@ -111,6 +118,6 @@ def sort(
         raw=raw,
         commit_message=message or f"annizarr sort by {','.join(by)} → {store_name(output)}",
         commit_metadata=op_metadata("sort", source=store_name(store)),
-        branch=branch,
+        branch=route.write,
     )
     return OpResult(path=store_path(output), n_obs=n_obs, n_vars=n_vars, snapshot_id=snapshot_id)

@@ -16,10 +16,10 @@ import scipy.sparse as sp
 import zarr
 
 import annizarr._core._layout as _layout
-from annizarr.config import AppConfig, ChunkConfig, ConcatConfig, IOConfig
+from annizarr.config import AppConfig, ChunkConfig, ConcatConfig, GroupingConfig, IOConfig
 from annizarr.errors import ConversionError, StorageError
-from annizarr.ops import concat, convert, convert_adata, convert_h5ad
-from helpers import cfg, chunks, messages, read_x
+from annizarr.ops import concat, convert, convert_adata, convert_h5ad, sort
+from helpers import assert_anndata_readable, cfg, chunks, messages, read_x
 
 ENCODING = {"dense": "array", "csr": "csr_matrix", "csc": "csc_matrix"}
 N_OBS, N_VARS = 60, 40
@@ -202,8 +202,8 @@ def test_lazy_reads_backed_and_cleans_up_the_csc_temp_store(tmp_path: Path) -> N
 
 
 def test_frames_are_written_the_way_anndata_writes_them(tmp_path: Path) -> None:
-    """The index and unique strings become nullable string arrays; repeated strings become
-    categoricals; the caller's frame is untouched."""
+    """The index becomes a plain string array, unique strings a nullable string array and repeated
+    strings a categorical; the caller's frame is untouched."""
     obs = pd.DataFrame(
         {"batch": ["b2", "b1", "b2", "b1"], "barcode": ["AAA", "CCC", "GGG", "TTT"]},
         index=pd.Index([f"c{i}" for i in range(4)], dtype="string"),
@@ -211,7 +211,7 @@ def test_frames_are_written_the_way_anndata_writes_them(tmp_path: Path) -> None:
     adata = ad.AnnData(X=sp.csr_matrix(np.ones((4, 2), dtype=np.float32)), obs=obs)
     convert_adata(adata, output=str(tmp_path / "out.zarr"), cfg=cfg())
     root = zarr.open_group(str(tmp_path / "out.zarr"), mode="r")
-    assert root["obs/_index"].attrs["encoding-type"] == "nullable-string-array"
+    assert root["obs/_index"].attrs["encoding-type"] == "string-array"
     assert root["obs/batch"].attrs["encoding-type"] == "categorical"
     assert [str(c) for c in root["obs/batch/categories"][:]] == ["b1", "b2"]
     assert root["obs/barcode"].attrs["encoding-type"] != "categorical"
@@ -253,6 +253,32 @@ def test_concat_obs_columns_project_and_keep_matching_categoricals(
     config = cfg(concat=ConcatConfig(obs_columns=("cell_type", "donor")))
     concat([str(tmp_path / "c.h5ad"), str(tmp_path / "d.h5ad")], output=str(tmp_path / "cats.zarr"), cfg=config)
     assert isinstance(ad.read_zarr(str(tmp_path / "cats.zarr")).obs["cell_type"].dtype, pd.CategoricalDtype)
+
+
+@pytest.mark.parametrize("lazy", [True, False])
+def test_sort_by_with_several_inputs_equals_sorting_the_concatenated_store(tmp_path: Path, lazy: bool) -> None:
+    inputs = []
+    for name, n, offset in (("a", 7, 0.0), ("b", 5, 100.0)):
+        obs = pd.DataFrame(
+            {"cell_type": [("T", "B", "NK")[i % 3] for i in range(n)], "donor": [f"d{i % 2}" for i in range(n)]},
+            index=[f"{name}_{i}" for i in range(n)],
+        )
+        dense = np.arange(1, n * 3 + 1, dtype=np.float32).reshape(n, 3) + offset
+        x = sp.csr_matrix(dense) if name == "a" else sp.csc_matrix(dense)
+        ad.AnnData(X=x, obs=obs).write_h5ad(tmp_path / f"{name}.h5ad")
+        inputs.append(str(tmp_path / f"{name}.h5ad"))
+    grouping = GroupingConfig(enabled=True, sort_by=("cell_type", "donor"))
+
+    convert(inputs, output=str(tmp_path / "new" / "sorted.zarr"), cfg=cfg(lazy=lazy, grouping=grouping))
+    convert(inputs, output=str(tmp_path / "plain.zarr"), cfg=cfg(lazy=lazy))
+    sort(str(tmp_path / "plain.zarr"), output=str(tmp_path / "expected.zarr"), by=("cell_type", "donor"), cfg=cfg())
+
+    assert_anndata_readable(tmp_path / "new" / "sorted.zarr")
+    got, expected = ad.read_zarr(str(tmp_path / "new" / "sorted.zarr")), ad.read_zarr(str(tmp_path / "expected.zarr"))
+    assert list(got.obs_names) != list(ad.read_zarr(str(tmp_path / "plain.zarr")).obs_names)
+    pd.testing.assert_frame_equal(got.obs, expected.obs)
+    np.testing.assert_array_equal(got.X.toarray(), expected.X.toarray())
+    assert sorted(p.name for p in (tmp_path / "new").iterdir()) == ["sorted.zarr"]
 
 
 def test_concat_rejects_missing_columns_mismatched_categories_and_differing_schemas(tmp_path: Path) -> None:

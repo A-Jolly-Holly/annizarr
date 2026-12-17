@@ -15,10 +15,10 @@ import zarr
 from anndata.io import read_elem, sparse_dataset
 
 import annizarr as az
-from annizarr._storage import open_input_group, open_output_store
+from annizarr._storage import BranchRoute, open_input_group, open_output_store, split_branch
 from annizarr.config import AppConfig, ChunkConfig, GroupingConfig, IOConfig
 from annizarr.errors import ConversionError, RepoError, StorageError
-from annizarr.ops import add_layer, append, convert_h5ad, sort
+from annizarr.ops import add_layer, append, convert_h5ad, rechunk, sort
 from helpers import (
     assert_anndata_readable,
     cfg,
@@ -196,6 +196,57 @@ def test_failed_convert_leaves_no_commit(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(RuntimeError, match="boom"):
         convert_h5ad(str(h5), output=str(tmp_path / "repo.icechunk"), cfg=cfg(backend="icechunk"))
     assert [s.message for s in Repo(str(tmp_path / "repo.icechunk")).log(branch="main")] == ["Repository initialized"]
+
+
+@pytest.mark.parametrize(
+    ("input_icechunk", "output_icechunk", "expected"),
+    [
+        (True, False, BranchRoute(read="qc", write=None)),
+        (False, True, BranchRoute(read=None, write="qc")),
+        (True, True, BranchRoute(read=None, write="qc")),
+        (False, False, BranchRoute(read=None, write=None)),
+    ],
+)
+def test_one_branch_argument_goes_to_the_icechunk_side(
+    input_icechunk: bool, output_icechunk: bool, expected: BranchRoute
+) -> None:
+    assert split_branch("qc", input_icechunk=input_icechunk, output_icechunk=output_icechunk) == expected
+    assert split_branch(None, input_icechunk=input_icechunk, output_icechunk=output_icechunk) == BranchRoute(None, None)
+
+
+@pytestmark_ic
+def test_branch_selects_what_rechunk_and_sort_read(tmp_path: Path) -> None:
+    from annizarr.ic import Repo
+
+    repo_path = tmp_path / "repo.icechunk"
+    make_labelled_h5ad(tmp_path / "in.h5ad")
+    convert_h5ad(str(tmp_path / "in.h5ad"), output=str(repo_path), cfg=cfg(backend="icechunk"))
+    add_layer(str(repo_path), layer="counts_csc", cfg=cfg(), branch="qc")
+
+    def layers(path: Path) -> list[str]:
+        return [k for k in ad.read_zarr(str(path)).layers if k is not None]
+
+    rechunk(str(repo_path), output=str(tmp_path / "qc.zarr"), cfg=cfg(), branch="qc")
+    sort(str(repo_path), output=str(tmp_path / "qc_sorted.zarr"), by=("cell_type",), cfg=cfg(), branch="qc")
+    rechunk(str(repo_path), output=str(tmp_path / "main.zarr"), cfg=cfg())
+    assert layers(tmp_path / "qc.zarr") == layers(tmp_path / "qc_sorted.zarr") == ["counts_csc"]
+    assert layers(tmp_path / "main.zarr") == []
+
+    copy_path = tmp_path / "copy.icechunk"
+    rechunk(str(repo_path), output=str(copy_path), cfg=cfg(backend="icechunk"), branch="qc")
+    assert "qc" in Repo(str(copy_path)).branches()
+    assert "layers/counts_csc" not in open_input_group(str(copy_path), branch="qc")
+
+    rechunk(Repo(str(repo_path), branch="qc"), output=str(copy_path), cfg=cfg(backend="icechunk", overwrite=True))
+    assert "layers/counts_csc" in open_input_group(str(copy_path))
+
+    on_main = Repo(str(repo_path))
+    rechunk(on_main, output=str(tmp_path / "own_branch.zarr"), cfg=cfg(), branch="qc")
+    assert on_main.branch == "main" and layers(tmp_path / "own_branch.zarr") == []
+
+    with pytest.raises(RepoError, match="No branch 'nope'"):
+        rechunk(str(repo_path), output=str(tmp_path / "nope.zarr"), cfg=cfg(), branch="nope")
+    assert not (tmp_path / "nope.zarr").exists() and "nope" not in Repo(str(repo_path)).branches()
 
 
 @pytestmark_ic

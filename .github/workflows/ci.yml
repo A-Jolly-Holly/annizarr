@@ -1,7 +1,8 @@
-# Every PR and push installs fresh from PyPI, the way a user does, and runs the gates at both ends of
-# the supported Python range: `all` on the newest Python that has h5py wheels, with every extra, `core` on the 3.12 floor
+# Every PR and push installs fresh from PyPI, the way a user does, and runs the gates across the
+# supported Python range: `all` on 3.13 and the newest Python that has h5py wheels, with every extra, `core` on the 3.12 floor
 # with the hard dependencies only, anndata and pandas pinned to their floors. The slow memory-ceiling
-# test runs on pushes to main and on manual dispatch.
+# test runs on pushes to main and on manual dispatch. A weekly run catches an upstream release that
+# breaks a fresh install, and `pre` installs pre-releases so the break shows before it is released.
 name: CI
 
 on:
@@ -10,17 +11,23 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
 
 jobs:
   all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']  # not 3.x: h5py has no 3.15 wheels yet (its 3.17 release will); add it then
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.14'  # not 3.x: h5py has no 3.15 wheels yet (its 3.17 release will); bump then
+          python-version: ${{ matrix.python-version }}
 
       - run: pip install ".[icechunk,dev]"
       - run: pip freeze | grep -iE '^(anndata|zarr|icechunk|pandas|numpy|scipy|h5py)=='
@@ -34,7 +41,7 @@ jobs:
           taskset -c 0 python -c "from annizarr._core._system import usable_cpus as u; assert u() == 1, u()"
           docker run --rm --cpus=1.5 -v "$PWD/src:/src:ro" -e PYTHONPATH=/src python:3.14-slim \
             python -c "from annizarr._core._system import usable_cpus as u; assert u() == 2, u()"
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request' && matrix.python-version == '3.14'
         run: pytest -m slow --no-cov  # a few minutes, out of core testing
 
   core:
@@ -51,6 +58,23 @@ jobs:
 
       - run: pip install . "anndata==0.12.7" "pandas~=2.3.0" pytest pytest-cov hypothesis
       - run: pip freeze | grep -iE '^(anndata|zarr|pandas|numpy|scipy|h5py)=='
+      - run: pytest --no-cov
+
+  pre:
+    # pre-releases of the libraries whose changes reach the on-disk output; reports, never gates a PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - run: pip install ".[icechunk,dev]"
+      - run: pip install --upgrade --pre anndata zarr pandas icechunk h5py
+      - run: pip freeze | grep -iE '^(anndata|zarr|icechunk|pandas|numpy|scipy|h5py)=='
       - run: pytest --no-cov
 
   build:

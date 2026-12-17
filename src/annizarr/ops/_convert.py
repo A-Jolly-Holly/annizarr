@@ -54,10 +54,9 @@ def write_adata_to_store(
             )
         adata = maybe_sort_adata(adata, cfg)
     elif cfg.grouping.enabled:
-        raise ConversionError("grouping (sort_by) is only supported by convert for now.")
+        raise ConversionError("--sort-by is not supported for this input format yet: convert it, then run sort.")
 
     require_matrix(adata, x=x)
-    ad.settings.zarr_write_format = 3
 
     logger.info(
         f"Converting → {output_path} (n_obs={adata.n_obs}, n_vars={adata.n_vars}, "
