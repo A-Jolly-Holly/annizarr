@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from annizarr._core._config import AppConfig, resolve_backend_cfg
 from annizarr._core._runtime import configure_runtime, stage
+from annizarr._core._sorting import sort_scratch_dir, stream_sorted_store
 from annizarr._core._validation import require_matrix
 from annizarr._sources import open_source
 from annizarr._sources._readers import ConcatReader, as_reader
-from annizarr._storage import check_output_target, op_metadata, open_output_store, store_name, store_path
+from annizarr._storage import (
+    check_output_target,
+    op_metadata,
+    open_output_store,
+    store_name,
+    store_path,
+)
 from annizarr._writers import write_matrix
 from annizarr._writers._encoding import set_anndata_root_attrs, write_elem, write_frame, write_settings
 from annizarr._writers._sparse import _local_tmp_dir
@@ -44,7 +52,6 @@ def concat(
     :class:`~annizarr._sources._readers.ConcatReader` and written once through the normal
     writer dispatch, so the output format is unrestricted (dense, CSR, or CSC).
     """
-    import anndata as ad
     import pandas as pd
 
     if cfg is None:
@@ -54,12 +61,11 @@ def concat(
 
     cfg = resolve_backend_cfg(cfg)
     configure_runtime(cfg.chunks.cpus)
-    if cfg.grouping.enabled:
-        raise ConversionError("grouping (sort_by) is only supported by convert for now.")
 
     output_path = output
+    if cfg.grouping.enabled:
+        sort_scratch_dir(output_path, cfg)
     check_output_target(output_path, cfg)
-    ad.settings.zarr_write_format = 3
 
     labels = [str(p) for p in paths]
     sources: list[Source] = []
@@ -147,13 +153,42 @@ def concat(
             f"Concatenating {len(paths)} inputs → {output_path} (n_obs={n_obs_total}, n_vars={n_vars}, {cfg.io.layout})"
         )
         t0 = time.perf_counter()
+        metadata = op_metadata("concat", source=[store_name(p) for p in paths])
+
+        if cfg.grouping.enabled:
+            sort_by = cfg.grouping.sort_by
+            sort_tmp_dir = sort_scratch_dir(output_path, cfg)
+            sorted_readers: list[Reader] = []
+            try:
+                Path(sort_tmp_dir).mkdir(parents=True, exist_ok=True)
+                sorted_readers.extend(as_reader(s_.x, cfg=cfg, tmp_dir=sort_tmp_dir) for s_ in sources)
+                snapshot_id = stream_sorted_store(
+                    ConcatReader(sorted_readers),
+                    obs_concat,
+                    ref_var,
+                    {},
+                    {},
+                    {},
+                    {},
+                    output_path,
+                    cfg,
+                    sort_by=sort_by,
+                    commit_message=message
+                    or f"annizarr concat (sorted by {','.join(sort_by)}) → {store_name(output_path)}",
+                    commit_metadata=metadata,
+                    branch=branch,
+                )
+            finally:
+                for r in sorted_readers:
+                    r.close()
+            return OpResult(path=store_path(output_path), n_obs=n_obs_total, n_vars=n_vars, snapshot_id=snapshot_id)
 
         commit_message = message or f"annizarr concat → {store_name(output_path)}"
         out = open_output_store(
             output_path,
             cfg,
             commit_message=commit_message,
-            commit_metadata=op_metadata("concat", source=[store_name(p) for p in paths]),
+            commit_metadata=metadata,
             branch=branch,
             expected_shape=(n_obs_total, n_vars),
         )

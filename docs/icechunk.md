@@ -20,6 +20,19 @@ annizarr append repo.icechunk batch2.zarr -m "batch 2"
 annizarr sort repo.icechunk -o sorted.icechunk --by cell_type --ic
 ```
 
+There is one `--branch`. When the output is Icechunk it names the branch written, and an Icechunk
+input is read on `main`. When only the input is Icechunk (`rechunk` or `sort` out to plain zarr) it
+names the branch read. To read one branch and write another, pass the input as a `Repo` in Python,
+which is always read on its own branch:
+
+```python
+cfg = AppConfig(io=IOConfig(backend="icechunk"))  # from annizarr.config
+az.rechunk(az.Repo("repo.icechunk", branch="qc"), output="release.icechunk", cfg=cfg, branch="v1")
+```
+
+A local repository takes one writer at a time: Icechunk's filesystem storage cannot detect two
+commits racing, so one can be lost without an error. Use `s3://` or `gs://` for concurrent writers.
+
 Every op returns an `OpResult` whose `snapshot_id` is the committed snapshot. A failed op leaves the
 repository at the previous snapshot, because Icechunk discards uncommitted changes.
 

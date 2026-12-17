@@ -6,11 +6,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
-from anndata._io.specs import write_elem  # private API; checked against anndata 0.12.7 through 0.13.4
+from anndata._io.specs import write_elem  # private API; checked against anndata 0.12.7 through 0.14.0
 from pandas.api.extensions import ExtensionDtype
 from pandas.api.types import infer_dtype
 
 from annizarr._core._zarr import str_list_attr
+from annizarr.errors import ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -47,16 +48,18 @@ def prepare_frame(df: pd.DataFrame) -> pd.DataFrame:
 
     String columns whose values repeat become categoricals, by the same rule
     ``AnnData.write_zarr``/``write_h5ad`` apply (``strings_to_categoricals``: a column stays a
-    string array only when every value is unique, e.g. barcodes or ids). The index and every
-    column that stays a string are coerced to pandas>=3's ``str`` dtype, so they are written as
-    a ``nullable-string-array`` on every pandas version instead of following whichever dtype the
-    installed pandas infers for text. That is byte for byte what anndata's own writers produce
-    on pandas>=3; :func:`write_frame` keeps it so on every anndata version. The caller's frame is
-    left untouched.
+    string array only when every value is unique, e.g. barcodes or ids). Every column that stays
+    a string is coerced to pandas>=3's ``str`` dtype, so it is written as a
+    ``nullable-string-array`` on every pandas version instead of following whichever dtype the
+    installed pandas infers for text. A string index is handed over as an object array, which
+    every supported anndata writes as a plain ``string-array``, the encoding anndata>=0.14 gives
+    any index. The caller's frame is left untouched.
     """
     out = df.copy(deep=False)
     if _is_string_like(out.index):
-        out.index = out.index.astype(STRING_DTYPE)
+        if out.index.isna().any():
+            raise ValidationError("a frame index holds missing values; every obs and var name must be a string.")
+        out.index = out.index.astype(object)
     for key in out.columns:
         out[key] = prepare_column(out[key])
     return out
@@ -90,12 +93,13 @@ def _is_string_like(values: pd.Series[Any] | pd.Index[Any]) -> bool:
 
 
 def write_frame(parent: zarr.Group, key: str, df: pd.DataFrame) -> None:
-    """Write ``df`` under ``parent[key]`` the way anndata's own writers would on pandas>=3.
+    """Write ``df`` under ``parent[key]`` the way anndata>=0.14 writes a frame on pandas>=3.
 
-    ``prepare_frame`` lays the frame out, anndata's ``write_elem`` encodes it (inside
-    :func:`write_settings`, which lets anndata<0.13 write nullable strings at all), and the
-    ``na-value`` attribute anndata<0.13 leaves off every ``nullable-string-array`` is filled in, so
-    the store is byte-identical across anndata versions and reads back as pandas>=3's ``str``.
+    ``prepare_frame`` lays the frame out (the index a ``string-array``, string columns
+    ``nullable-string-array``), anndata's ``write_elem`` encodes it (inside :func:`write_settings`,
+    which lets anndata<0.13 write nullable strings at all), and the ``na-value`` attribute
+    anndata<0.13 leaves off every ``nullable-string-array`` is filled in, so the store is
+    byte-identical across anndata versions.
     """
     write_elem(parent, key, prepare_frame(df))
     mark_nullable_strings(parent.require_group(key))
@@ -149,19 +153,17 @@ def set_raw_group_attrs(group: zarr.Group) -> None:
 
 @contextmanager
 def write_settings(auto_shard: bool) -> Iterator[None]:
-    # anndata's write-side settings for the duration of our write_elem calls, restored on exit:
-    # shards="auto" when asked, and nullable strings allowed (anndata<0.13 defaults that to False
-    # and refuses pandas string arrays; >=0.13 defers to pandas' infer_string, False on pandas 2)
     import anndata as ad
 
-    previous = ad.settings.auto_shard_zarr_v3, ad.settings.allow_write_nullable_strings
-    with suppress_autoshard_warning(auto_shard):  # anndata<0.12.14 lets zarr's warning out of its own writes
-        ad.settings.auto_shard_zarr_v3 = auto_shard
-        ad.settings.allow_write_nullable_strings = True
-        try:
-            yield
-        finally:
-            ad.settings.auto_shard_zarr_v3, ad.settings.allow_write_nullable_strings = previous
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        zarr_v3 = {"zarr_write_format": 3} if getattr(ad.settings, "zarr_write_format", 3) != 3 else {}
+    with (
+        suppress_autoshard_warning(auto_shard),
+        ad.settings.override(**zarr_v3),
+        ad.settings.override(auto_shard_zarr_v3=auto_shard, allow_write_nullable_strings=True),
+    ):
+        yield
 
 
 @contextmanager

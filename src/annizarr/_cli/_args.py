@@ -28,7 +28,8 @@ def add_branch_arg(parser: argparse.ArgumentParser) -> None:
         "--branch",
         default=None,
         metavar="B",
-        help="Icechunk branch to read/write, created off main if missing (default: main); ignored for plain zarr",
+        help="Icechunk branch (default: main): the branch written when the output is Icechunk, created off main "
+        "if missing; otherwise the branch read from an Icechunk input. Ignored for plain zarr",
     )
 
 
