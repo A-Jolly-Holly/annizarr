@@ -14,8 +14,9 @@ import zarr
 from anndata.io import read_elem, sparse_dataset, write_elem
 
 from annizarr._storage import open_input_group
+from annizarr._writers._encoding import write_frame
 from annizarr.config import AppConfig, ChunkConfig, GroupingConfig
-from annizarr.errors import ConversionError, StorageError
+from annizarr.errors import ConversionError, StorageError, ValidationError
 from annizarr.ops import add_layer, append, convert_h5ad, plan_append, rechunk, sort
 from helpers import assert_anndata_readable, cfg, chunks, make_labelled_h5ad, messages, read_x
 
@@ -406,7 +407,7 @@ def test_append_appends_shared_layers_in_the_store_encoding(tmp_path: Path, capl
 def test_append_reads_anndata_written_stores_and_keeps_the_store_column_encoding(tmp_path: Path) -> None:
     """The store column's encoding wins: a categorical gains categories for unseen values whether
     the cells arrive categorical or plain, a string column takes categorical cells as strings, an
-    ordered categorical must match exactly, and anndata's nullable-string index is handled."""
+    ordered categorical must match exactly, and a nullable-string index (annizarr<0.2.5, anndata 0.13) is handled."""
     a, b, c = _adata(n=6, seed=0), _adata(n=4, seed=1), _adata(n=3, seed=2)
     for x in (a, b, c):
         x.obsm.clear()
@@ -436,19 +437,43 @@ def test_append_reads_anndata_written_stores_and_keeps_the_store_column_encoding
         plan_append(str(_store(tmp_path, d, "d.zarr")), cells=str(_store(tmp_path, e, "e.zarr")))
 
     f, g = _adata(n=8, seed=0), _adata(n=3, seed=1)
-    for x in (f, g):
-        x.obs.index = x.obs.index.astype("string")
+    for x, name in ((f, "f.zarr"), (g, "g.zarr")):
         x.obsm.clear()
-    previous = ad.settings.allow_write_nullable_strings
-    ad.settings.allow_write_nullable_strings = True
-    try:
-        f.write_zarr(tmp_path / "f.zarr")
-        g.write_zarr(tmp_path / "g.zarr")
-    finally:
-        ad.settings.allow_write_nullable_strings = previous
+        obs = zarr.open_group(str(_store(tmp_path, x, name)), mode="r+")["obs"]
+        del obs["_index"]
+        with ad.settings.override(allow_write_nullable_strings=True):
+            write_elem(obs, "_index", pd.array(list(x.obs_names), dtype=pd.StringDtype(na_value=float("nan"))))
     assert not isinstance(zarr.open_group(str(tmp_path / "f.zarr"), mode="r")["obs/_index"], zarr.Array)
     append(str(tmp_path / "f.zarr"), cells=str(tmp_path / "g.zarr"), cfg=cfg())
     assert list(ad.read_zarr(str(tmp_path / "f.zarr")).obs_names) == [*f.obs_names, *g.obs_names]
+
+
+def test_stores_in_anndatas_indexed_keys_layout_are_refused_by_name(tmp_path: Path) -> None:
+    store = _store(tmp_path, _adata(n=8), "indexed.zarr")
+    cells = _store(tmp_path, _adata(n=4, seed=1), "cells.zarr")
+    zarr.open_group(str(store), mode="r+")["obs"].attrs["encoding-version"] = "0.3.0"
+    with pytest.raises(ValidationError, match="indexed-keys layout"):
+        sort(str(store), output=str(tmp_path / "out.zarr"), by=("cell_type",), cfg=cfg())
+    with pytest.raises(ValidationError, match="indexed-keys layout"):
+        add_layer(str(store), layer="copy", cfg=cfg())
+    with pytest.raises(ValidationError, match="indexed-keys layout"):
+        append(str(cells), cells=str(store), cfg=cfg())
+    assert not (tmp_path / "out.zarr").exists() and "layers" not in zarr.open_group(str(store), mode="r")
+
+
+def test_sort_refuses_a_remote_output_and_a_non_csr_layout_before_reading(tmp_path: Path) -> None:
+    store = _store(tmp_path, _adata(n=8), "in.zarr")
+    with pytest.raises(ConversionError, match="remote output is not supported"):
+        sort(str(store), output="s3://bucket/out.zarr", by=("cell_type",), cfg=cfg(backend="icechunk"))
+    with pytest.raises(ConversionError, match="layout='csr' only"):
+        sort(str(store), output=str(tmp_path / "out.zarr"), by=("cell_type",), cfg=cfg(layout="csc"))
+
+
+def test_a_frame_index_with_missing_values_is_refused(tmp_path: Path) -> None:
+    group = zarr.open_group(str(tmp_path / "frame.zarr"), mode="w")
+    frame = pd.DataFrame({"n": [1, 2, 3]}, index=pd.Index(["a", None, "c"], dtype="string"))
+    with pytest.raises(ValidationError, match="missing values"):
+        write_frame(group, "obs", frame)
 
 
 def test_append_widens_categorical_codes_that_outgrow_the_stored_width(tmp_path: Path) -> None:
